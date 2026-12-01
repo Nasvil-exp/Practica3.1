@@ -1,0 +1,69 @@
+services:
+  mysql:
+    image: mysql:9.1
+    environment:
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
+      - MYSQL_DATABASE=${MYSQL_DATABASE}
+      - MYSQL_USER=${MYSQL_USER}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - backend-network
+    restart: always
+
+  phpmyadmin:
+    image: phpmyadmin:5.2.1
+    ports:
+      - 8080:80
+    environment:
+      - PMA_ARBITRARY=1
+    networks:
+      - backend-network
+      - frontend-network
+    restart: always
+    depends_on:
+      - mysql
+
+  prestashop:
+    image: prestashop/prestashop:8
+    ports:
+      - "127.0.0.1:18081:80"
+    environment:
+      - DB_SERVER=mysql
+    volumes:
+      - prestashop_data:/var/www/html
+    networks:
+      - backend-network
+      - frontend-network
+    restart: always
+    depends_on:
+      - mysql
+
+  https-portal:
+    image: steveltn/https-portal:1
+    ports:
+      # Apache comparte los puertos públicos 80 y 443 con WordPress.
+      - "127.0.0.1:18080:80"
+      - "127.0.0.1:18443:443"
+    restart: always
+    environment:
+      DOMAINS: "${DOMAIN:?indica el dominio} -> http://prestashop:80"
+      STAGE: "${HTTPS_STAGE:-production}"
+    volumes:
+      - https_portal_data:/var/lib/https-portal
+      # Apache sirve estos ficheros en el puerto 80 para el reto HTTP-01.
+      - /var/www/prestashop-acme/.well-known/acme-challenge:/var/www/default/challenges
+    networks:
+      - frontend-network
+    depends_on:
+      - prestashop
+
+volumes:
+  mysql_data:
+  prestashop_data:
+  https_portal_data:
+
+networks:
+  backend-network:
+  frontend-network:
