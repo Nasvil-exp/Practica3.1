@@ -1,84 +1,165 @@
-# Práctica 3.1 — HTTPS con Let’s Encrypt, Docker y Docker Compose
+# Práctica 3.1 · HTTPS con Let’s Encrypt y Docker Compose
 
-- **Repositorio de entrega** — [Nasvil-exp/Practica3.1](https://github.com/Nasvil-exp/Practica3.1)
-- **Tienda publicada** — [PrestaShop · Gusilu](https://prestashop.34-206-165-128.nip.io/)
-- **Enunciado** — [HTTPS con Let’s Encrypt, Docker y Docker Compose](https://josejuansanchez.org/iaw/practica-https-docker/index.html)
+Publiqué mi tienda PrestaShop por HTTPS en una instancia EC2. Reutilicé la tienda y su base de datos. Apache atiende los puertos públicos 80 y 443, y HTTPS-PORTAL se comunica con PrestaShop dentro de Docker. [Enunciado de la práctica](https://josejuansanchez.org/iaw/practica-https-docker/index.html)
 
-Las capturas de comandos se tomaron en la terminal integrada de Visual Studio Code y se recortaron al área de la terminal. La captura de staging muestra el registro guardado durante la emisión de pruebas. La última captura muestra la tienda en el navegador.
+## 1. Preparar la instancia y el dominio
 
-## 1. Instancia EC2 y puertos
+En AWS revisé que el grupo de seguridad permitiera SSH (22) desde mi IP y HTTP (80) y HTTPS (443) para la web. Desde mi equipo me conecté por SSH cambiando la clave y la IP por las de la instancia.
 
-Se reutilizó la instancia EC2 de las prácticas anteriores. Los metadatos de AWS indicaron que es una `t3.large` en `us-east-1`, con el grupo de seguridad `launch-wizard-1`. El disco tiene 30 GB. Se comprobó la conexión a la IP pública por los puertos TCP 22 (SSH), 80 (HTTP) y 443 (HTTPS). La captura muestra la comprobación desde la instancia, sin cambios en las reglas de AWS.
+~~~bash
+ssh -i ~/.ssh/CLAVE.pem ubuntu@IP_PUBLICA
+~~~
 
-![Metadatos de EC2, tamaño del disco y comprobación de los puertos](capturas/01-ec2.png)
+Ya tenía Docker y Compose instalados. Si empiezo en otra instancia Ubuntu, primero uso el mismo script de instalación y vuelvo a entrar por SSH para aplicar el grupo `docker`.
 
-## 2. IP pública
+~~~bash
+wget -O ~/install_docker.sh https://gist.githubusercontent.com/josejuansanchez/0c7f9f6e9b8ac8b3681ec75aadacbee4/raw/5f7c2b3abd51eea3b9b7270a9309843ba3db1f9e/install_docker.sh
+chmod +x ~/install_docker.sh
+sudo ~/install_docker.sh
+~~~
 
-Se consultó `public-ipv4` mediante IMDSv2. La dirección obtenida, `34.206.165.128`, es la que se incorporó al nombre público de PrestaShop. El resultado aparece en la captura anterior junto con el tipo y la región de la instancia.
+~~~bash
+sudo apt update
+sudo apt install -y git curl dnsutils netcat-openbsd apache2 certbot ca-certificates openssl
+git clone https://github.com/Nasvil-exp/Practica3.1.git
+cd Practica3.1
 
-## 3. Nombre de dominio
+imds=http://169.254.169.254/latest
+token=$(curl -fsS -X PUT "$imds/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+for field in instance-type placement/region security-groups; do
+  printf '%s: ' "$field"
+  curl -fsS -H "X-aws-ec2-metadata-token: $token" "$imds/meta-data/$field"
+  printf '\n'
+done
+ip=$(curl -fsS -H "X-aws-ec2-metadata-token: $token" "$imds/meta-data/public-ipv4")
+domain=prestashop.${ip//./-}.nip.io
+sample=prestashop.34-206-165-128.nip.io
+printf 'IP: %s\nDominio: %s\n' "$ip" "$domain"
+lsblk -dn -o NAME,SIZE
+df -h /
+free -h
+sudo ss -tulpn | grep -E ':(80|443)\b'
+sudo apache2ctl -S
+for d in practicahttps.ml "$domain" "www.$domain"; do
+  printf '%s\n' "$d"
+  dig @1.1.1.1 "$d" A +noall +comments +answer
+done
+~~~
 
-Se eligió `prestashop.34-206-165-128.nip.io`. El dominio `practicahttps.ml` del ejemplo devuelve `NXDOMAIN`. El servicio gratuito nip.io publica respuestas DNS a partir de la dirección incluida en el nombre y está disponible sin alta ni registro manual. [Documentación de nip.io](https://nip.io/)
+El dominio del enunciado me dio `NXDOMAIN`. Para la tienda usé el dominio de nip.io que figura en la salida.
 
-## 4. Comprobación de DNS
+![Consultas DNS de la práctica](capturas/02-dns.png)
 
-Con `dig` y el resolvedor público `1.1.1.1` se comprobó que el nombre de la tienda y su variante con `www` devuelven un registro A con la IP de la instancia. nip.io genera ambas respuestas. La URL canónica publicada con HTTPS es la que empieza por `prestashop.`.
+## 2. Preparar Compose y arrancar los servicios
 
-![Consulta DNS del dominio de ejemplo y de las dos variantes de nip.io](capturas/02-dns.png)
+Guardé mis contraseñas `MYSQL_ROOT_PASSWORD` y `MYSQL_PASSWORD` en `.env`. Si ya tengo la tienda funcionando, conservo ese archivo y las credenciales de la base de datos. En [compose.yaml](compose.yaml) el servidor de base de datos es `mysql`.
 
-## 5. Docker y Docker Compose
+~~~bash
+cp -n .env.example .env
+chmod 600 .env
+sed -i "s/^DOMAIN=.*/DOMAIN=$domain/" .env
+nano .env
+git check-ignore .env
 
-Docker ya estaba instalado en la instancia. Se verificaron las versiones de Docker Engine y Compose, la validez del YAML y los cuatro servicios definidos. La configuración efectiva usa las credenciales privadas de `.env`. El repositorio incluye [una plantilla](.env.example) para una instalación nueva.
-
-![Versiones de Docker, validación del YAML y servicios de Compose](capturas/03-docker.png)
-
-## 6. Configuración y puesta en producción
-
-El [archivo compose.yaml](compose.yaml) define los servicios y sus conexiones.
-
-| Servicio | Configuración |
-| --- | --- |
-| `mysql` | MySQL 9.1 en la red privada `backend-network`. Persiste los datos en `mysql_data` y acepta conexiones dentro de Docker. |
-| `prestashop` | PrestaShop 8 usa `mysql` como servidor de base de datos y sirve la tienda en la red `frontend-network`. Conserva los archivos en `prestashop_data`. El puerto local `18081` permite acceso directo desde el servidor. |
-| `phpmyadmin` | phpMyAdmin 5.2.1 conserva el puerto `8080` de la práctica. |
-| `https-portal` | `steveltn/https-portal:1` reenvía el dominio a `http://prestashop:80`. Publica HTTP y HTTPS en `127.0.0.1:18080` y `127.0.0.1:18443`. Conserva sus certificados en `https_portal_data` y escribe los retos HTTP-01 en el directorio compartido con Apache. |
-
-Apache comparte los puertos públicos 80 y 443 entre varios dominios. Se configuraron los [hosts virtuales de PrestaShop](apache/) para que Apache sirva los retos HTTP-01 por el puerto 80, redirija el resto de las solicitudes HTTP a HTTPS y entregue las peticiones HTTPS al contenedor. El tráfico de la tienda sigue esta ruta.
-
-```text
-Navegador → Apache público :443 → HTTPS-PORTAL :18443 → PrestaShop :80
-```
-
-Apache usa el certificado público de Let’s Encrypt que ya gestionaba Certbot para PrestaShop. HTTPS-PORTAL obtuvo su propio certificado de Let’s Encrypt para el tramo interno, y Apache verifica su cadena y su nombre de dominio. Los dos clientes gestionan sus renovaciones y comparten el directorio de retos HTTP-01. Certbot tiene un gancho de despliegue que recarga Apache cuando se renueva el certificado público de la tienda.
-
-### Certificado de pruebas
-
-Se arrancó solo el proxy en modo `staging` y se comprobó con OpenSSL el emisor del certificado. La petición local de prueba usó `curl -k` porque el emisor de staging carece de confianza pública. Durante esta prueba Apache seguía sirviendo la tienda con su configuración anterior y su certificado público.
-
-```bash
-HTTPS_STAGE=staging docker compose up -d --no-deps https-portal
-docker compose logs https-portal
-```
-
-![Emisión de pruebas de Let’s Encrypt y respuesta de la tienda a través del proxy](capturas/04-staging.png)
-
-### Certificado de producción
-
-Se cambió a `production` y se verificó la conexión al proxy con la validación TLS de curl activa. Después se aplicó el host virtual HTTPS de PrestaShop con `apache2ctl configtest` y se recargó Apache. Se conservó la instalación existente de la tienda, su base de datos y sus volúmenes. Los archivos de WordPress y su host virtual quedaron fuera de la intervención.
-
-```bash
-HTTPS_STAGE=production docker compose up -d --no-deps https-portal
+docker --version
+docker compose version
+docker compose config --quiet
+docker compose config --services
+docker compose up -d mysql prestashop phpmyadmin
 docker compose ps
-sudo apache2ctl configtest
-sudo systemctl reload apache2
-```
+docker ps
+~~~
 
-La verificación final confirmó la redirección `301` de HTTP a HTTPS y una respuesta `200` de los dos sitios en sus respectivos dominios.
+## 3. Preparar Apache y probar el certificado
 
-![Estado de los servicios, emisión de producción y comprobación de PrestaShop y WordPress](capturas/05-produccion.png)
+Creé el directorio que comparten Apache y HTTPS-PORTAL para el reto HTTP-01. El [host virtual](apache/) deja accesible esa ruta y redirige las demás peticiones a HTTPS. Los archivos del repositorio usan el dominio de mi instancia y los comandos sustituyen ese valor por el dominio que salió en el paso 1.
 
-También se ejecutó `sudo certbot renew --dry-run --cert-name prestashop.34-206-165-128.nip.io`. La simulación de renovación del certificado público de PrestaShop terminó correctamente.
+~~~bash
+webroot=/var/www/prestashop-acme
+sudo install -d -m 0755 "$webroot/.well-known/acme-challenge"
+sudo a2enmod ssl proxy proxy_http
+sed "s/${sample//./\\.}/$domain/g" "apache/$sample.conf" \
+  | sudo tee "/etc/apache2/sites-available/$domain.conf" >/dev/null
+sudo a2ensite "$domain.conf"
+sudo apache2ctl configtest && sudo systemctl reload apache2
 
-### Resultado en el navegador
+HTTPS_STAGE=staging docker compose up -d --no-deps https-portal
+docker compose ps
+docker compose exec -T https-portal printenv STAGE
+docker compose logs --no-color --tail=50 https-portal
+openssl s_client -connect 127.0.0.1:18443 -servername "$domain" </dev/null 2>/dev/null \
+  | openssl x509 -noout -subject -issuer
+curl -k -I --resolve "$domain:18443:127.0.0.1" "https://$domain:18443/"
+~~~
 
-![Portada pública de la tienda Gusilu cargada en Chrome](capturas/06-tienda.png)
+Esperé a que se emitiera el certificado y comprobé que el emisor indicaba `STAGING`. Usé `-k` para esa prueba local.
+
+![Emisión del certificado de pruebas](capturas/04-staging.png)
+
+## 4. Pasar a producción
+
+Cambié HTTPS-PORTAL a producción y comprobé que el certificado del contenedor era válido. Apache usa su propio certificado para el dominio público. En una instancia nueva, Certbot pide un correo de contacto en el paso de emisión.
+
+~~~bash
+HTTPS_STAGE=production docker compose up -d --no-deps https-portal
+docker compose logs --tail=30 https-portal
+docker compose exec -T https-portal printenv STAGE
+curl -I --resolve "$domain:18443:127.0.0.1" "https://$domain:18443/"
+sudo certbot certonly --webroot -w "$webroot" -d "$domain" --keep-until-expiring
+
+sed "s/${sample//./\\.}/$domain/g" "apache/$sample-ssl.conf" \
+  | sudo tee "/etc/apache2/sites-available/$domain-ssl.conf" >/dev/null
+sudo a2ensite "$domain-ssl.conf"
+sudo apache2ctl configtest && sudo systemctl reload apache2
+~~~
+
+Para una tienda nueva, abro `https://DOMINIO/install/` y completo el asistente con el servidor `mysql` y la base, el usuario y la contraseña de `.env`. Si el asistente pide retirar el instalador al terminar, puedo moverlo fuera del directorio web con `docker compose exec -u root prestashop mv /var/www/html/install /tmp/prestashop-install`. En el panel de PrestaShop se puede activar SSL para toda la tienda. [Instalación de PrestaShop con Docker](https://devdocs.prestashop-project.org/8/basics/installation/environments/docker/)
+
+## 5. Comprobar el acceso y la renovación
+
+Dejé un script para que Certbot recargue Apache al renovar el certificado público de este dominio.
+
+~~~bash
+hook=/etc/letsencrypt/renewal-hooks/deploy/reload-prestashop-apache
+sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+sudo tee "$hook" >/dev/null <<EOF
+#!/bin/sh
+case "\$RENEWED_LINEAGE" in
+    /etc/letsencrypt/live/$domain) systemctl reload apache2 ;;
+esac
+EOF
+sudo chmod 0755 "$hook"
+sudo sh -n "$hook"
+sudo systemctl enable --now certbot.timer
+
+for port in 22 80 443; do nc -zvw 4 "$ip" "$port"; done
+docker compose ps
+curl -I "http://$domain/"
+curl -I "https://$domain/"
+openssl s_client -connect "$domain:443" -servername "$domain" </dev/null 2>/dev/null \
+  | openssl x509 -noout -issuer -dates
+sudo certbot renew --dry-run --cert-name "$domain"
+systemctl is-active apache2 certbot.timer
+~~~
+
+Comprobé el `301` por HTTP y el `200` por HTTPS. Como compartía la EC2 con la 1.6, también comprobé WordPress con `curl -I "https://practica16.${ip//./-}.nip.io/"`.
+
+![Tienda publicada por HTTPS](capturas/06-tienda.png)
+
+<details>
+<summary>Comandos de diagnóstico que usé</summary>
+
+~~~bash
+getent ahostsv4 "$domain"
+curl -4 -s https://checkip.amazonaws.com
+docker compose config | grep -A 2 'DOMAINS:'
+docker network inspect practica31_frontend-network \
+  --format '{{range .Containers}}{{println .Name}}{{end}}'
+docker inspect "$(docker compose ps -q https-portal)" --format '{{json .NetworkSettings.Networks}}'
+docker compose logs --tail=80 https-portal
+sudo tail -n 28 /var/log/apache2/error.log
+~~~
+
+Si el contenedor conserva una configuración anterior, lo recreo con el modo que esté probando. Por ejemplo, en producción ejecuté `HTTPS_STAGE=production docker compose up -d --force-recreate --no-deps https-portal`.
+
+</details>
