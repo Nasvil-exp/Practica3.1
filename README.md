@@ -6,11 +6,15 @@ Publiqué mi tienda PrestaShop en EC2. Apache recibe el tráfico público y HTTP
 
 En AWS comprobé que el grupo de seguridad permitía SSH (22) desde mi IP y HTTP (80) y HTTPS (443) para la web.
 
-**En mi equipo ·** Cambio `CLAVE.pem` e `IP_PUBLICA` por mi clave y la IP de EC2.
+En **Visual Studio Code**, abro **Terminal → New Terminal**. Si aparece `PS>`, entro por SSH desde esa terminal integrada.
 
-~~~bash
-ssh -i ~/.ssh/CLAVE.pem ubuntu@IP_PUBLICA
+~~~powershell
+ssh Docker-Despliegue
 ~~~
+
+Si todavía no tengo el alias, abro PowerShell en la carpeta de la clave y uso `ssh -i .\vockey.pem ubuntu@IP_PUBLICA`. Sustituyo `IP_PUBLICA` por la IP de mi EC2. Si ya estoy en una ventana **SSH: Docker-Despliegue**, empiezo directamente con los bloques de Ubuntu.
+
+**A partir de aquí, todos los bloques Bash van en la terminal integrada de VS Code, dentro de Ubuntu.** Mantengo la misma sesión para conservar variables como `$ip` y `$domain`.
 
 <details>
 <summary>En EC2 · Instalar Docker y Compose si faltan</summary>
@@ -18,21 +22,30 @@ ssh -i ~/.ssh/CLAVE.pem ubuntu@IP_PUBLICA
 En mi instancia ya los tenía instalados. Si uso una instancia nueva, ejecuto este bloque y vuelvo a conectarme por SSH para aplicar el grupo `docker`.
 
 ~~~bash
+sudo apt update
+sudo apt install -y wget ca-certificates
 wget -O ~/install_docker.sh https://gist.githubusercontent.com/josejuansanchez/0c7f9f6e9b8ac8b3681ec75aadacbee4/raw/5f7c2b3abd51eea3b9b7270a9309843ba3db1f9e/install_docker.sh
 chmod +x ~/install_docker.sh
 sudo ~/install_docker.sh
 ~~~
 
+Después cierro esa sesión con `exit`, vuelvo a conectar desde VS Code y compruebo `docker compose version`.
+
 </details>
 
-**En EC2 ·** Instalo las herramientas y entro en el repositorio. Continúo en esta misma sesión SSH para conservar las variables de los siguientes pasos.
+**En EC2 ·** Instalo las herramientas y entro en el repositorio.
 
 ~~~bash
 sudo apt update
-sudo apt install -y git curl dnsutils netcat-openbsd apache2 certbot ca-certificates openssl
-git clone https://github.com/Nasvil-exp/Practica3.1.git
-cd Practica3.1
+sudo apt install -y git curl dnsutils netcat-openbsd apache2 certbot ca-certificates openssl nano
+if [ ! -d "$HOME/Practica3.1/.git" ]; then
+  git clone https://github.com/Nasvil-exp/Practica3.1.git "$HOME/Practica3.1"
+fi
+cd "$HOME/Practica3.1"
+pwd
 ~~~
+
+![Comprobación de la instancia EC2 desde la terminal integrada](capturas/01-ec2.png)
 
 ## 2. Obtener la IP y comprobar el dominio
 
@@ -68,7 +81,7 @@ done
 **Credenciales ·** En `nano` relleno `MYSQL_ROOT_PASSWORD` y `MYSQL_PASSWORD`. Si la tienda ya está instalada, conservo las credenciales existentes. Guardo con `Ctrl+O`, `Enter` y `Ctrl+X`.
 
 ~~~bash
-cp -n .env.example .env
+test -f .env || cp .env.example .env
 chmod 600 .env
 sed -i "s/^DOMAIN=.*/DOMAIN=$domain/" .env
 nano .env
@@ -91,6 +104,8 @@ docker compose up -d mysql prestashop phpmyadmin
 docker compose ps
 docker ps
 ~~~
+
+![Versiones de Docker y Compose y servicios de PrestaShop](capturas/03-docker.png)
 
 ## 4. Preparar Apache y probar HTTPS-PORTAL
 
@@ -123,7 +138,7 @@ openssl s_client -connect 127.0.0.1:18443 -servername "$domain" </dev/null 2>/de
 curl -k -I --resolve "$domain:18443:127.0.0.1" "https://$domain:18443/"
 ~~~
 
-![Emisión del certificado de pruebas](capturas/04-staging.png)
+![Registro de la emisión en staging consultado desde la terminal](capturas/04-staging.png)
 
 ## 5. Activar HTTPS de producción
 
@@ -154,13 +169,15 @@ sudo apache2ctl configtest && sudo systemctl reload apache2
 <details>
 <summary>Solo en una tienda nueva · Completar el asistente de PrestaShop</summary>
 
-Abro `https://DOMINIO/install/` y uso el servidor de base de datos `mysql` con la base, el usuario y la contraseña de `.env`. Si el asistente pide retirar el instalador al terminar, lo muevo fuera del directorio web. En el panel puedo activar SSL para toda la tienda. [Instalación de PrestaShop con Docker](https://devdocs.prestashop-project.org/8/basics/installation/environments/docker/)
+Abro `https://DOMINIO/install/` y uso el servidor de base de datos `mysql` con la base, el usuario y la contraseña de `.env`. Sustituyo `DOMINIO` por el valor de `$domain` del paso 2. Si el asistente pide retirar el instalador al terminar, lo muevo fuera del directorio web. En el panel puedo activar SSL para toda la tienda. [Instalación de PrestaShop con Docker](https://devdocs.prestashop-project.org/8/basics/installation/environments/docker/)
 
 ~~~bash
 docker compose exec -u root prestashop mv /var/www/html/install /tmp/prestashop-install
 ~~~
 
 </details>
+
+![Configuración de Compose, resolución DNS y sitios de Apache en la terminal integrada de VS Code](capturas/dominio-y-apache-31.png)
 
 ## 6. Comprobar la tienda y la renovación
 
@@ -197,10 +214,11 @@ sudo certbot renew --dry-run --cert-name "$domain"
 systemctl is-active apache2 certbot.timer
 ~~~
 
+![Comprobación de producción desde la terminal](capturas/05-produccion.png)
 ![Tienda publicada por HTTPS](capturas/06-tienda.png)
 
 <details>
-<summary>Diagnóstico · Instancia, puertos, DNS y Docker</summary>
+<summary>Diagnóstico opcional desde la terminal de VS Code</summary>
 
 **Instancia y puertos ·** Reviso disco, memoria, puertos publicados y sitios de Apache.
 
